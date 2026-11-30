@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { ESLint } from 'eslint';
+import { strFromU8, unzipSync } from 'fflate';
+import { packageConfig } from '../src/archive.ts';
 import * as prettier from 'prettier';
 import { defaultSettings, generate, readDirectories } from '../src/config.ts';
 import { formatCode } from '../src/format.ts';
@@ -81,4 +83,13 @@ test('standalone Prettier output matches installed Prettier using exported optio
     assert.notEqual(actual, source);
   }
   await assert.rejects(() => formatCode('const =', 'js', settings.format));
+});
+
+test('download archive contains the exact previewed files and installation guide', () => {
+  const settings = { ...defaultSettings, format: { ...defaultSettings.format, semi: false } };
+  const generated = generate(settings, 'pnpm', versions);
+  const archive = unzipSync(packageConfig(generated));
+  assert.deepEqual(Object.keys(archive).sort(), ['.prettierignore', '.prettierrc.json', 'README.md', 'eslint.config.mjs']);
+  for (const [name, content] of Object.entries(generated.files)) assert.equal(strFromU8(archive[name]), content);
+  assert.ok(strFromU8(archive['README.md']).includes(generated.command));
 });

@@ -5,7 +5,7 @@ import hljs from 'highlight.js/lib/core';
 import javaScript from 'highlight.js/lib/languages/javascript';
 import typeScript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
-import { strToU8, zipSync } from 'fflate';
+import { packageConfig } from './archive';
 import pkg from '../package.json';
 import { defaultSettings, generate, isReact, isTS, rules, stacks, type FormatOptions, type PackageManager, type Settings, type Stack } from './config';
 import { samples } from './samples';
@@ -141,8 +141,7 @@ function App() {
       <div className="intro">
         <div><h1>配置 ESLint 和 Prettier</h1><p>选择技术栈、调整规则，实时查看配置文件和格式化效果。</p></div>
         <button className="primary" type="button" disabled={!canExport} onClick={() => {
-          const archive = { ...generated.files, 'README.md': generated.readme };
-          download('lint-format-config.zip', zipSync(Object.fromEntries(Object.entries(archive).map(([name, value]) => [name, strToU8(value)]))));
+          download('lint-format-config.zip', packageConfig(generated));
           setFeedback('已生成配置包');
         }}><ArrowDownToLine size={17} /> 下载配置包</button>
       </div>
