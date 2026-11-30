@@ -6,8 +6,10 @@ import javaScript from 'highlight.js/lib/languages/javascript';
 import typeScript from 'highlight.js/lib/languages/typescript';
 import json from 'highlight.js/lib/languages/json';
 import { packageConfig } from './archive';
+import { RuleCatalog } from './RuleCatalog';
+import catalog from 'virtual:eslint-rule-catalog';
 import pkg from '../package.json';
-import { defaultSettings, generate, isReact, isTS, rules, stacks, type FormatOptions, type PackageManager, type Settings, type Stack } from './config';
+import { defaultSettings, generate, isReact, isTS, ruleSelection, stacks, type FormatOptions, type PackageManager, type Settings, type Stack } from './config';
 import { samples } from './samples';
 import './style.css';
 
@@ -26,10 +28,10 @@ function Toggle({ title, checked, onChange }: { title: string; checked: boolean;
   return <label className="toggle">{title}<input type="checkbox" role="switch" checked={checked} onChange={e => onChange(e.target.checked)} /></label>;
 }
 
-function Select<T extends string>({ title, hint, value, options, onChange }: {
-  title: string; hint?: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (value: T) => void;
+function Select<T extends string>({ title, value, options, onChange }: {
+  title: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (value: T) => void;
 }) {
-  return <label className="select-field" title={hint}><span>{title}</span><span className="select-wrap">
+  return <label className="select-field"><span>{title}</span><span className="select-wrap">
     <select value={value} onChange={e => onChange(e.target.value as T)}>{options.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>
     <ChevronDown size={15} />
   </span></label>;
@@ -111,7 +113,7 @@ function App() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     try { localStorage.setItem('lint-format-theme', dark ? 'dark' : 'light'); } catch { /* Theme works for the session. */ }
   }, [dark]);
-  const generated = useMemo(() => generate(settings, manager, versions), [settings, manager]);
+  const generated = useMemo(() => generate(settings, manager, versions, catalog), [settings, manager]);
   const update = <K extends keyof Settings>(key: K, value: Settings[K]) => {
     setFeedback('');
     setSettings(previous => ({ ...previous, [key]: value }));
@@ -122,6 +124,8 @@ function App() {
   };
   const activeFile = tab !== 'setup' && tab !== 'sample' ? tab : null;
   const canExport = generated.invalid.length === 0;
+  const unusedRules = isTS(settings.stack) ? ['no-unused-vars', '@typescript-eslint/no-unused-vars'] : ['no-unused-vars'];
+  const configureUnderscore = unusedRules.some(id => ['warn', 'error'].includes(ruleSelection(settings, id)));
   async function copy(text: string) {
     try { await navigator.clipboard.writeText(text); setFeedback('已复制'); }
     catch { setFeedback('无法访问剪贴板，请选中代码复制或下载文件。'); }
@@ -154,13 +158,13 @@ function App() {
           <a className="jump button" href="#preview">查看代码预览</a>
           <Options title="ESLint 规则">
             <Select title="运行环境" value={settings.runtime} options={[[ 'browser', '浏览器' ], [ 'node', 'Node.js' ], [ 'both', '浏览器 + Node.js' ]]} onChange={value => update('runtime', value)} />
-            {rules.filter(rule => rule.name !== 'noExplicitAny' || isTS(settings.stack)).map(rule =>
-              <Select key={rule.name} title={rule.label} hint={rule.description} value={settings.rules[rule.name]}
-                options={[[ 'inherit', '继承推荐' ], [ 'off', '关闭' ], [ 'warn', '警告' ], [ 'error', '错误' ]]}
-                onChange={value => update('rules', { ...settings.rules, [rule.name]: value })} />)}
-            {settings.rules.unused !== 'inherit' && settings.rules.unused !== 'off' && <Toggle title="允许未使用变量以 _ 开头" checked={settings.underscore} onChange={value => update('underscore', value)} />}
+            {configureUnderscore && <Toggle title="允许未使用变量以 _ 开头" checked={settings.underscore} onChange={value => update('underscore', value)} />}
             {isReact(settings.stack) && <Toggle title="检查 React Hooks" checked={settings.hooks} onChange={value => update('hooks', value)} />}
+            {isTS(settings.stack) && <Toggle title="开启 TS 类型感知规则" checked={!!settings.typedLint} onChange={value => update('typedLint', value)} />}
+            {isTS(settings.stack) && settings.typedLint && <p className="typed-note">项目的 tsconfig.json 需要覆盖被检查的 TS 文件。</p>}
             <Toggle title="用 Prettier 关闭冲突规则" checked={settings.disableConflicts} onChange={value => update('disableConflicts', value)} />
+            <RuleCatalog key={settings.stack} catalog={catalog} settings={settings}
+              onSelect={(id, level) => update('overrides', { ...settings.overrides, [id]: level })} />
           </Options>
           <Options title="Prettier 格式">
             <Toggle title="语句末尾加分号" checked={settings.format.semi} onChange={value => format('semi', value)} />

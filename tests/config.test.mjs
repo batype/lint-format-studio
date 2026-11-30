@@ -8,8 +8,11 @@ import { ESLint } from 'eslint';
 import { strFromU8, unzipSync } from 'fflate';
 import { packageConfig } from '../src/archive.ts';
 import * as prettier from 'prettier';
-import { defaultSettings, generate, readDirectories } from '../src/config.ts';
+import { defaultSettings, generate, readDirectories, ruleLevel } from '../src/config.ts';
 import { formatCode } from '../src/format.ts';
+import { ruleCatalog } from '../scripts/rule-catalog.mjs';
+
+const catalog = ruleCatalog();
 
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
 const versions = { ...pkg.dependencies, ...pkg.devDependencies };
@@ -18,7 +21,7 @@ const modules = fileURLToPath(new URL('../node_modules', import.meta.url));
 async function withConfig(settings, run) {
   const cwd = await mkdtemp(join(tmpdir(), 'lint-format-test-'));
   try {
-    const { files } = generate(settings, 'npm', versions);
+    const { files } = generate(settings, 'npm', versions, catalog);
     await symlink(modules, join(cwd, 'node_modules'), 'junction');
     await Promise.all(Object.entries(files).map(([name, value]) => writeFile(join(cwd, name), value)));
     const eslint = new ESLint({ cwd });
@@ -92,4 +95,53 @@ test('download archive contains the exact previewed files and installation guide
   assert.deepEqual(Object.keys(archive).sort(), ['.prettierignore', '.prettierrc.json', 'README.md', 'eslint.config.mjs']);
   for (const [name, content] of Object.entries(generated.files)) assert.equal(strFromU8(archive[name]), content);
   assert.ok(strFromU8(archive['README.md']).includes(generated.command));
+});
+
+test('catalog edits apply only to the corresponding language or plugin', async () => {
+  const settings = { ...defaultSettings, overrides: {
+    'no-shadow': 'warn',
+    '@typescript-eslint/no-shadow': 'error',
+    'react-hooks/exhaustive-deps': 'off',
+    'no-debugger': 'off',
+    'semi': 'error',
+  } };
+  await withConfig(settings, async eslint => {
+    const js = (await eslint.calculateConfigForFile('src/app.jsx')).rules;
+    const ts = (await eslint.calculateConfigForFile('src/app.tsx')).rules;
+    assert.equal(js['no-shadow'][0], 1);
+    assert.ok(!ts['no-shadow'] || ts['no-shadow'][0] === 0);
+    assert.equal(ts['@typescript-eslint/no-shadow'][0], 2);
+    assert.equal(ts['react-hooks/exhaustive-deps'][0], 0);
+    assert.equal(js['no-debugger'][0], 0);
+    assert.equal(js.semi[0], 0);
+  });
+  const reduced = generate({ ...settings, stack: 'js' }, 'npm', versions, catalog);
+  assert.doesNotMatch(reduced.files['eslint.config.mjs'], /typescript-eslint|react-hooks/);
+  const unprotected = generate({ ...settings, disableConflicts: false }, 'npm', versions, catalog);
+  assert.match(unprotected.files['eslint.config.mjs'], /"semi": "error"/);
+});
+
+test('catalog levels match the real default ESLint configuration for JavaScript and TypeScript', async () => {
+  await withConfig(defaultSettings, async eslint => {
+    const js = (await eslint.calculateConfigForFile('src/app.jsx')).rules;
+    const ts = (await eslint.calculateConfigForFile('src/app.tsx')).rules;
+    const severity = { off: 0, warn: 1, error: 2 };
+    for (const rule of catalog) {
+      const rules = rule.source === 'core' && rule.jsOnly ? js : ts;
+      assert.equal(rules[rule.id]?.[0] ?? 0, severity[ruleLevel(defaultSettings, rule)], rule.id);
+    }
+  });
+});
+
+test('type-aware rules require the explicit project-service option and run in a real TS project', async () => {
+  const settings = { ...defaultSettings, stack: 'ts', overrides: { '@typescript-eslint/no-floating-promises': 'error' } };
+  const disabled = generate(settings, 'npm', versions, catalog);
+  assert.doesNotMatch(disabled.files['eslint.config.mjs'], /no-floating-promises|projectService/);
+  await withConfig({ ...settings, typedLint: true }, async (eslint, cwd) => {
+    await writeFile(join(cwd, 'tsconfig.json'), '{"compilerOptions":{"target":"ES2022","strict":true},"include":["app.ts"]}');
+    await writeFile(join(cwd, 'app.ts'), 'Promise.resolve(1);\n');
+    const [result] = await eslint.lintFiles(['app.ts']);
+    assert.ok(result.messages.some(message => message.ruleId === '@typescript-eslint/no-floating-promises' && message.severity === 2),
+      JSON.stringify(result.messages));
+  });
 });
